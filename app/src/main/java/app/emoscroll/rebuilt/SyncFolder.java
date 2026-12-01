@@ -13,6 +13,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
@@ -28,11 +29,11 @@ final class SyncFolder {
                 Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
     }
 
-    static String sync(ContentResolver resolver, Uri folder, Journal journal, String space, char[] password) throws Exception {
+    static List<Journal.Note> download(ContentResolver resolver, Uri folder, String space, char[] password) throws Exception {
         String folderId = DocumentsContract.getTreeDocumentId(folder);
-        Uri root = DocumentsContract.buildDocumentUriUsingTree(folder, folderId);
         Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(folder, folderId);
         String prefix = "emoscroll-sync-" + space + "-";
+        boolean found = false;
         Pattern pattern = Pattern.compile("^" + prefix + "([a-f0-9]{64})\\.emov$");
         Map<String, Journal.Note> remote = new TreeMap<>();
         String[] fields = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE};
@@ -48,22 +49,23 @@ final class SyncFolder {
                 }
                 if (!VaultCrypto.isBackup(bytes) || !hash(bytes).equals(name.group(1)))
                     throw new IOException("同步文件尚未下载完成或已损坏：" + rows.getString(1));
+                found = true;
                 for (Journal.Note row : Journal.parse(open(password, bytes))) {
                     Journal.Note previous = remote.get(row.id);
                     if (previous == null || Journal.compare(row, previous) > 0) remote.put(row.id, row);
                 }
             }
         }
-        String previous = Journal.snapshot(remote.values());
-        int count = journal.merge(new java.util.ArrayList<>(remote.values()));
-        String snapshot = journal.snapshot();
-        if (snapshot.equals(previous)) return "已合并 " + count + " 条记录，无需创建新快照";
+        if (!found) throw new IOException("同步目录没有可下载的备份");
+        return new java.util.ArrayList<>(remote.values());
+    }
 
-        byte[] plain = snapshot.getBytes(StandardCharsets.UTF_8);
-        byte[] bytes;
-        try { bytes = VaultCrypto.backup(password, plain); }
-        finally { Arrays.fill(plain, (byte) 0); }
-        String filename = prefix + hash(bytes) + ".emov";
+    static void upload(ContentResolver resolver, Uri folder, String space, byte[] bytes) throws Exception {
+        write(resolver, folder, "emoscroll-sync-" + space + "-" + hash(bytes) + ".emov", bytes);
+    }
+
+    static void write(ContentResolver resolver, Uri folder, String filename, byte[] bytes) throws Exception {
+        Uri root = DocumentsContract.buildDocumentUriUsingTree(folder, DocumentsContract.getTreeDocumentId(folder));
         Uri file = DocumentsContract.createDocument(resolver, root, "application/octet-stream", filename);
         if (file == null) throw new IOException("同步目录无法创建文件");
         try {
@@ -80,10 +82,10 @@ final class SyncFolder {
             catch (Exception cleanup) { problem.addSuppressed(cleanup); }
             throw problem;
         }
-        return "已合并 " + count + " 条记录，快照已交给同步目录";
     }
 
     static String open(char[] password, byte[] bytes) throws Exception {
+        if (!VaultCrypto.isBackup(bytes)) throw new IOException("同步文件不是加密备份");
         byte[] plain = VaultCrypto.openBackup(password, bytes);
         try { return new String(plain, StandardCharsets.UTF_8); }
         finally { Arrays.fill(plain, (byte) 0); }

@@ -2,8 +2,9 @@ const {app, BrowserWindow, dialog, globalShortcut, ipcMain, protocol, net, safeS
 const path = require('node:path');
 const fs = require('node:fs');
 const {pathToFileURL} = require('node:url');
-const c = require('node:crypto');
-const {Vault, sealBackup, readBackup, maxBackup, snapshot, mergeNotes, isBackup} = require('./vault.cjs');
+
+const {Vault, sealBackup, readBackup, maxBackup} = require('./vault.cjs');
+const {createSync} = require('./sync.cjs');
 const {commands, normalize} = require('./ui/shortcuts.js');
 
 protocol.registerSchemesAsPrivileged([{scheme:'emoscroll', privileges:{
@@ -61,94 +62,7 @@ async function save(suggested, filters) {
 function filename(value) {
     return String(value || '文稿').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0,100);
 }
-const syncProviders = {onedrive:'OneDrive', google:'Google 云盘', other:'其他同步目录'};
-function syncPassword(secret) {
-    if (typeof secret !== 'string' || secret.length < 12 || secret.length > 128)
-        throw Error('同步加密密码需为 12 至 128 个字符');
-}
-function syncSpace() {
-    const name = vault.require().account.name.toLowerCase();
-    return c.createHash('sha256').update('emoscroll-webdav-v1:' + name).digest('base64url');
-}
-function contentHash(bytes) {
-    return c.createHash('sha256').update(bytes).digest('hex');
-}
-async function folderSync(p) {
-    const {data} = vault.require();
-    if (!Object.hasOwn(syncProviders,p?.provider)) throw Error('同步方式无效');
-    syncPassword(p.secret);
-    const choice = await dialog.showOpenDialog(win, {title:'选择'+syncProviders[p.provider]+'的同步目录',
-        defaultPath:data.syncFolders?.[p.provider],properties:['openDirectory']});
-    if (choice.canceled) return null;
-    const folder = choice.filePaths[0];
-    const prefix = 'emoscroll-sync-' + syncSpace() + '-';
-    const snapshotName = new RegExp('^'+prefix+'([a-f0-9]{64})\\.emov$');
-    const remote = new Map();
-    const files = fs.readdirSync(folder,{withFileTypes:true})
-        .filter(entry=>entry.isFile() && snapshotName.test(entry.name));
-    for (const entry of files) {
-        const bytes = read(path.join(folder,entry.name),maxBackup+64);
-        if (!isBackup(bytes) || contentHash(bytes)!==snapshotName.exec(entry.name)[1])
-            throw Error('同步文件尚未下载完成或已损坏：'+entry.name);
-        mergeNotes(remote,await readBackup(p.secret,bytes));
-    }
-    const combined = new Map(data.notes.map(note=>[note.id,note]));
-    const count = mergeNotes(combined,remote.values());
-    const notes = [...combined.values()];
-    const shouldWrite = !snapshot(notes).equals(snapshot([...remote.values()]));
-    if (shouldWrite) {
-        const bytes = await sealBackup(p.secret,notes);
-        const temporary = path.join(folder,'.emoscroll-'+c.randomUUID()+'.tmp');
-        try {
-            fs.writeFileSync(temporary,bytes,{flag:'wx'});
-            fs.renameSync(temporary,path.join(folder,prefix+contentHash(bytes)+'.emov'));
-        } finally { fs.rmSync(temporary,{force:true}); }
-    }
-    if (count || folder !== data.syncFolders?.[p.provider])
-        vault.update({...data,notes,syncFolders:{...data.syncFolders,[p.provider]:folder}});
-    return shouldWrite ? '已合并 '+count+' 条记录，快照已交给同步目录' : '已合并 '+count+' 条记录，无需创建新快照';
-}
-async function remoteSync(p) {
-    const folder = new URL(p.url);
-    if (folder.protocol !== 'https:' || folder.username || folder.password || folder.search || folder.hash)
-        throw Error('请输入不含凭据、查询参数或锚点的 HTTPS 目录');
-    if (!p.test) syncPassword(p.secret);
-    const space = syncSpace();
-    const endpoint = folder.href.replace(/\/+$/, '') + '/emoscroll-' + space + '.emov';
-    const headers = p.user ? {Authorization:'Basic ' + Buffer.from(p.user + ':' + (p.password || '')).toString('base64')} : {};
-    const request = (options = {}) => fetch(endpoint,{redirect:'error',signal:AbortSignal.timeout(20000), headers,...options});
-    let count = 0;
-    for (let attempt=0;attempt<3;attempt++) {
-        const remote = await request();
-        if (![200,404].includes(remote.status)) throw Error('WebDAV 返回 HTTP '+remote.status);
-        if (p.test) { await remote.body?.cancel(); return remote.ok ? '已找到加密备份' : '连接成功，远端尚无备份'; }
-        let same = false;
-        const etag = remote.headers.get('etag');
-        if (remote.ok) {
-            const chunks = []; let total = 0;
-            for await (const chunk of remote.body) {
-                total += chunk.length;
-                if (total > maxBackup + 64) throw Error('远端文件超过 32 MiB');
-                chunks.push(chunk);
-            }
-            const bytes = Buffer.concat(chunks);
-            if (!isBackup(bytes)) throw Error('远端文件不是加密备份');
-            const notes = await readBackup(p.secret,bytes);
-            count += vault.merge(notes);
-            same = snapshot(vault.require().data.notes).equals(snapshot(notes));
-        }
-        if (!same) {
-            if (remote.ok && !/^"[^"]*"$/.test(etag || '')) throw Error('服务器未提供强 ETag，远端备份未覆盖');
-            const cipher = await sealBackup(p.secret,vault.require().data.notes);
-            const uploaded = await request({method:'PUT',body:cipher,headers:{...headers,
-                'Content-Type':'application/octet-stream', [remote.ok?'If-Match':'If-None-Match']:remote.ok?etag:'*'}});
-            if (uploaded.status===412) continue;
-            if (!uploaded.ok) throw Error('上传返回 HTTP '+uploaded.status);
-        }
-        return '同步完成，合并 '+count+' 条记录';
-    }
-    throw Error('远端备份持续更新，请稍后重试');
-}
+const sync = createSync({vault:()=>vault, window:()=>win, dialog, shell:require('electron').shell});
 const actions = {
     login: p => vault.login(p.user,p.password),
     register: p => vault.register(p.user,p.password),
@@ -156,7 +70,10 @@ const actions = {
     recover: p => vault.recover(p.email,p.recovery,p.next),
     bind: p => vault.bind(p.email,p.password),
     change: p => vault.change(p.email,p.password,p.next),
-    data: () => ({...vault.require().data, account:vault.status()}),
+    data: () => {
+        const {syncConnections, ...data} = vault.require().data;
+        return {...data, account:vault.status()};
+    },
     put: p => vault.put(p),
     markdownShortcut: p => {
         const data = vault.require().data;
@@ -233,8 +150,7 @@ const actions = {
         const file = await pick([{name:'心事卷轴备份',extensions:['emov','json']}]);
         return file ? vault.merge(await readBackup(p.password,read(file,maxBackup+64))) : null;
     },
-    dav: remoteSync,
-    folderSync,
+    ...sync,
     fullscreen: p => {win.setFullScreen(!!p);},
     exit: () => {setImmediate(() => win?.destroy());},
 };

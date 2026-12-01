@@ -57,7 +57,7 @@ function modal(heading,fields,submit,action,intro='') {
 }
 function info(heading,message) {
     const d=$('#dialog'); if(d.open)d.close();
-    d.replaceChildren(node('h2',{},heading),node('p',{},message),node('br',{}),button('关闭',()=>d.close(),'primary'));
+    d.replaceChildren(node('h2',{},heading),node('p',{style:'white-space: pre-line'},message),node('br',{}),button('关闭',()=>d.close(),'primary'));
     d.showModal();
 }
 
@@ -90,7 +90,7 @@ function recover() {
         label('新密码',input('next','password'))],'重设密码',
     async values=>{await api('recover',values);toast('密码已更新，请使用新密码登录');});
 }
-async function openVault() {state=await api('data');page='notes';query='';mood='';media='';applyFont();render();}
+async function openVault() {state=await api('data');page='notes';query='';mood='';media='';applyFont();render();if(!state.syncBackupFolder)backupFolderPrompt();}
 function applyFont() {
     const a=state.appearance;
     let custom=$('#custom-font');
@@ -432,11 +432,9 @@ function renderSettings(display){
         const result=await api('font');if(result){state.appearance=result;$('#custom-font')?.remove();applyFont();render();}
     })));
     const backups=node('section',{},node('h3',{},'备份与同步'),
-        node('p',{},'Windows 与 Android 可以互相导入 .emov 备份。同步目录需由云盘客户端在设备间传输。'),
-        line(button('导出加密备份',()=>backup(false)),button('导入备份',()=>backup(true)),button('WebDAV 同步',dav)),
-        line(button('OneDrive 同步',()=>folderSync('onedrive','OneDrive')),
-            button('Google 云盘同步',()=>folderSync('google','Google 云盘')),
-            button('其他同步目录',()=>folderSync('other','其他同步目录'))));
+        node('p',{},'下载前会在本机保存加密备份。'),
+        line(button('导出加密备份',()=>backup(false)),button('导入备份',()=>backup(true)),button('本机备份目录',backupFolderPrompt)),
+        line(...Object.entries(syncNames).map(([provider,name])=>button(name,()=>syncPanel(provider)))));
     display.append(node('div',{class:'settings'},node('h2',{},'设置'),vaultSettings,appearance,shortcutSettings(),backups,
         node('section',{},node('h3',{},'关于'),node('p',{},'心事卷轴 1.4.2 · Windows x64'))));
 }
@@ -448,21 +446,116 @@ function backup(importing){
             if(!importing&&result)toast('备份已保存');
         },importing?'使用导出该 .emov 时设置的密码。':'备份密码独立于账号密码，请妥善保存。');
 }
-function folderSync(provider,name){
-    modal(name+'同步',[label('同步加密密码（12 至 128 字符）',input('secret','password'))],
-        '选择目录并同步',async p=>{
-            const result=await api('folderSync',{provider,secret:p.secret});
-            if(result===null)return false;
-            state=await api('data');render();toast(result);
-        },'请选择云盘客户端的同步目录。各设备使用相同的应用用户名、目录和加密密码。');
+const syncNames={dav:'WebDAV',onedrive:'OneDrive',google:'Google 云盘',other:'其他同步目录'};
+
+function syncDialog(title,detail,buttons) {
+    const d=$('#dialog');
+    if(d.open)d.close();
+    d.replaceChildren(node('h2',{},title),node('p',{style:'white-space: pre-line'},detail),line(...buttons));
+    d.showModal();
+    return d;
 }
-function dav(){
-    modal('WebDAV 同步',[label('HTTPS 目录地址',input('url','url')),label('WebDAV 用户名',input('user')),
-        label('WebDAV 密码',input('password','password')),label('同步加密密码（至少 12 字符）',input('secret','password')),
-        label('仅测试连接',input('test','checkbox'))],'运行',async p=>{
-        const result=await api('dav',{...p,test:!!p.test});state=await api('data');render();toast(result);
-    });
+function backupFolderPrompt() {
+    syncDialog('设置下载前的本机备份目录',state.syncBackupFolder || '请选择保存下载前加密备份的本机目录。',[
+        button('选择本机目录',async()=>{
+            try {
+                const folder=await api('syncPickBackup');
+                if(folder){state.syncBackupFolder=folder;info('备份目录已保存',folder);}
+            } catch(error){info('设置失败',error.message);}
+        },'primary'),
+        button('稍后',()=>$('#dialog').close())
+    ]);
 }
+async function syncPanel(provider) {
+    const config=await api('syncSettings',provider);
+    const name=syncNames[provider];
+    const ready=provider==='dav'?config.url:provider==='other'?config.folder:config.authorized;
+    const detail=(ready?'已连接'+(typeof ready==='string'?' · '+ready:''):'请先设置连接')+
+        '\n本机备份目录：'+(config.backupFolder || '尚未设置');
+    const buttons=[button(provider==='dav'?'连接设置':provider==='other'?'选择同步目录':'浏览器登录',
+        ()=>configureSync(provider,config)),button('本机备份目录',backupFolderPrompt)];
+    if(ready)buttons.push(button('上传',()=>transferSync(provider,'upload',config)),
+        button('下载',()=>transferSync(provider,'download',config)));
+    if(config.authorized)buttons.push(button('断开连接',async()=>{
+        await api('syncDisconnect',provider);await syncPanel(provider);
+    }));
+    if(provider==='other')for(const legacy of ['onedrive','google']){
+        const folder=config.legacyFolders?.[legacy];
+        if(folder&&folder!==config.folder)buttons.push(button('选择旧 '+syncNames[legacy]+' 目录',()=>
+            configureSync(provider,{...config,folder})));
+    }
+    buttons.push(button('关闭',()=>$('#dialog').close()));
+    syncDialog(name+'同步',detail,buttons);
+}
+async function configureSync(provider,config) {
+    const name=syncNames[provider];
+    if(provider==='dav'){
+        modal('WebDAV 连接设置',[
+            label('HTTPS 目录地址',input('url','url',config.url)),
+            label('WebDAV 用户名',input('user','text',config.user)),
+            label('WebDAV 密码（留空沿用原连接密码）',input('password','password'))
+        ],'测试并保存',async p=>{
+            try {info('WebDAV 连接已保存',await api('syncConfigure',{...p,provider}));}
+            catch(error){info('WebDAV 连接失败',error.message);}
+        },'下载前的本机备份目录：'+(config.backupFolder || '尚未设置，请在同步面板选择'));
+    } else if(provider==='other'){
+        try {
+            const result=await api('syncConfigure',{provider,folder:config.folder});
+            if(result)await syncPanel(provider);
+        } catch(error){info('目录设置失败',error.message);}
+    } else {
+        if(!config.backupFolder){backupFolderPrompt();return;}
+        const fields=[label('OAuth 客户端 ID',input('clientId','text',config.clientId))];
+        if(provider==='google')fields.push(label('OAuth 客户端密钥',input('clientSecret','password')));
+        modal(name+'登录',fields,'获取登录验证码',async p=>{
+            try {await authorizeCloud(name,await api('syncAuthStart',{...p,provider}));}
+            catch(error){info(name+'登录失败',error.message);}
+        },'浏览器登录后会保存授权。下载前的本机备份目录：'+config.backupFolder);
+    }
+}
+async function authorizeCloud(name,flow) {
+    const open=()=>api('syncAuthOpen',flow.id);
+    const d=syncDialog(name+'浏览器授权','在 '+flow.website+' 输入验证码 '+flow.code+' 并确认授权。',[
+        button('打开登录网页',open,'primary'),button('取消',()=>$('#dialog').close())
+    ]);
+    const prompt=d.firstChild;
+    const active=()=>d.open&&d.firstChild===prompt;
+    let finished=false, wait=flow.interval;
+    try {
+        await open();
+        while(active()){
+            await new Promise(resolve=>setTimeout(resolve,wait));
+            if(!active())break;
+            const result=await api('syncAuthPoll',flow.id);
+            if(result.authorized){
+                finished=true;
+                if(active())info(name+'已登录','云端授权已保存。');
+                return;
+            }
+            wait=result.wait;
+        }
+    } catch(error){
+        if(active())info(name+'登录失败',error.message);
+    } finally {
+        if(!finished)await api('syncAuthCancel',flow.id).catch(()=>{});
+    }
+}
+function transferSync(provider,operation,config) {
+    const upload=operation==='upload';
+    const action=upload?'上传':'下载';
+    if(!upload&&!config.backupFolder){backupFolderPrompt();return;}
+    modal(syncNames[provider]+action,[label('同步加密密码（12 至 128 字符）',input('secret','password'))],
+        '确认'+action,async ({secret})=>{
+            try {
+                await flush();
+                const result=await api('syncTransfer',{provider,operation,secret});
+                state=await api('data');render();
+                info(action+'完成',result);
+            } catch(error){info(action+'失败',error.message);}
+        },upload?(provider==='other'?'在同步目录创建本机加密快照。':'将本机加密快照设为云端当前备份。'):
+            '先在 '+config.backupFolder+' 保存本机加密备份，再合并云端记录。备份使用本次输入的密码。');
+}
+
 window.addEventListener('keydown',event=>{
     if(draft?.state!==0||$('#dialog').open||!state.markdownShortcuts)return;
     const key=markdownShortcuts.fromEvent(event);

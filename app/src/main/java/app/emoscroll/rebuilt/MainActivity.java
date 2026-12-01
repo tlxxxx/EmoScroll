@@ -53,7 +53,7 @@ public final class MainActivity extends Activity {
     static final int LINE = 0xffdfded2, GOLD = 0xffe4c398, RED = 0xff9d4838;
     private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT, WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
     private static final int PHOTO = 40, EXPORT = 41, IMPORT = 42, FONT = 43, WRITING_IMPORT = 44, WRITING_EXPORT = 45;
-    private static final int SYNC_FOLDER = 46;
+    private static final int SYNC_FOLDER = 46, SYNC_BACKUP = 47;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService jobs = Executors.newSingleThreadExecutor();
     private final Runnable deferredSave = () -> flush();
@@ -73,7 +73,7 @@ public final class MainActivity extends Activity {
     private int contentFilter;
     private TextView saveStatus;
     private boolean dirty, persisted;
-    private String davAddress = "", davUser = "";
+    private CloudSync cloudSync;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -340,10 +340,9 @@ public final class MainActivity extends Activity {
         section(list, "数据");
         action(list, "导出备份", "导出需独立密码的加密文件", this::exportBackup);
         action(list, "恢复备份", "支持加密备份和旧版 JSON、ESM 文件", this::importBackup);
-        action(list, "WebDAV 同步", "通过 HTTPS 手动同步加密备份", this::davDialog);
-        action(list, "OneDrive 同步", "使用 OneDrive 文件或同步目录", () -> cloudDialog("OneDrive"));
-        action(list, "Google 云盘同步", "使用 Google 云盘文件或同步目录", () -> cloudDialog("Google 云盘"));
-        action(list, "其他同步目录", "合并本地或第三方同步目录中的加密快照", () -> cloudDialog("其他同步目录"));
+        action(list, "本机备份目录", "下载前保存本机加密备份", this::backupDirectory);
+        for (String provider : new String[]{"dav", "onedrive", "google", "other"})
+            action(list, syncName(provider), "手动上传或下载加密备份", () -> syncPanel(provider));
         action(list, "关于", null, this::showAbout);
     }
 
@@ -424,7 +423,8 @@ public final class MainActivity extends Activity {
         writing = null;
         typography = null;
         pendingManuscript = null;
-        query = moodFilter = track = davAddress = davUser = "";
+        query = moodFilter = track = "";
+        cloudSync = null;
         contentFilter = 0;
         songExpanded = dirty = persisted = false;
         editorReturn = "timeline";
@@ -583,7 +583,10 @@ public final class MainActivity extends Activity {
         try { typography.load(); }
         catch (Exception error) { toast("无法加载排版设置，已使用默认字体。"); }
         writing = new WritingWorkspace(this, data);
+        try { cloudSync = new CloudSync(this, opened); }
+        catch (Exception error) { toast("无法加载同步设置。"); }
         show("timeline");
+        if (cloudSync != null && cloudSync.backupFolder() == null) backupDirectory();
     }
 
     private void showRecovery(String code) {
@@ -1054,18 +1057,6 @@ public final class MainActivity extends Activity {
         picker(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"), IMPORT);
     }
 
-    private void cloudDialog(String provider) {
-        new AlertDialog.Builder(this).setTitle(provider)
-                .setMessage("请选择同一云盘的可写目录，或云盘工具同步到本机的目录。若文件选择器只提供单文件访问，可分别导入和导出 .emov。")
-                .setPositiveButton("选目录并同步", (dialog, which) -> {
-                    try { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), SYNC_FOLDER); }
-                    catch (android.content.ActivityNotFoundException error) { toast("设备没有可用的目录选择器"); }
-                })
-                .setNeutralButton("导入云盘备份", (dialog, which) -> importBackup())
-                .setNegativeButton("导出到云盘", (dialog, which) -> exportBackup())
-                .show();
-    }
-
     private void picker(Intent intent, int request) {
         try { startActivityForResult(intent.addCategory(Intent.CATEGORY_OPENABLE), request); }
         catch (android.content.ActivityNotFoundException e) { toast("设备没有可用的文件选择器。"); }
@@ -1077,20 +1068,8 @@ public final class MainActivity extends Activity {
         if (request == WRITING_EXPORT) pendingManuscript = null;
         if (session == null || result != RESULT_OK || intent == null || intent.getData() == null) return;
         Uri uri = intent.getData();
-        if (request == SYNC_FOLDER) {
-            VaultAccounts.Open account = session;
-            Journal journal = data;
-            backupPassword("同步加密密码", "多台设备使用相同的应用用户名、目录和同步加密密码。", false, password -> {
-                if (password.length < 12) {
-                    java.util.Arrays.fill(password, (char) 0);
-                    toast("同步加密密码至少需要 12 位");
-                    return;
-                }
-                work("同步目录", () -> {
-                    try { return SyncFolder.sync(getContentResolver(), uri, journal, SyncFolder.spaceFor(account.username), password); }
-                    finally { java.util.Arrays.fill(password, (char) 0); }
-                }, notice -> { show("settings"); toast(notice); });
-            });
+        if (request == SYNC_FOLDER || request == SYNC_BACKUP) {
+            saveSyncFolder(request, intent);
         } else if (request == FONT) {
             work("导入字体", () -> {
                 String name = documentName(uri, "自定义字体");
@@ -1218,92 +1197,237 @@ public final class MainActivity extends Activity {
         finally { java.util.Arrays.fill(plaintext, (byte) 0); }
     }
 
-    private void davDialog() {
+    private static String syncName(String provider) {
+        switch (provider) {
+            case "dav": return "WebDAV";
+            case "onedrive": return "OneDrive";
+            case "google": return "Google 云盘";
+            default: return "其他同步目录";
+        }
+    }
+
+    private boolean syncAvailable() {
+        if (cloudSync != null) return true;
+        notice("无法打开同步设置", "请重新登录后重试。");
+        return false;
+    }
+
+    private String backupLocation() {
+        Uri folder = cloudSync.backupFolder();
+        return folder == null ? "尚未设置" : CloudSync.describe(folder);
+    }
+
+    private void backupDirectory() {
+        if (!syncAvailable()) return;
+        new AlertDialog.Builder(this).setTitle("设置下载前的本机备份目录")
+                .setMessage("当前目录：" + backupLocation() + "\n请选择设备存储中的目录，用于保存下载前的加密备份。")
+                .setNegativeButton("稍后", null)
+                .setPositiveButton("选择本机目录", (dialog, which) -> folderPicker(SYNC_BACKUP)).show();
+    }
+
+    private void folderPicker(int request) {
+        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        boolean backup = request == SYNC_BACKUP;
+        if (backup) pick.putExtra(Intent.EXTRA_LOCAL_ONLY, true);
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            String saved = backup ? "" : cloudSync.connection("other").optString("folder");
+            Uri previous = backup ? cloudSync.backupFolder() : saved.isEmpty() ? null : Uri.parse(saved);
+            Uri initial = previous == null
+                    ? android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Documents")
+                    : android.provider.DocumentsContract.buildDocumentUriUsingTree(previous, CloudSync.describe(previous));
+            pick.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, initial);
+        }
+        try { startActivityForResult(pick, request); }
+        catch (android.content.ActivityNotFoundException error) { notice("目录设置失败", "设备没有可用的目录选择器。"); }
+    }
+
+    private void saveSyncFolder(int request, Intent intent) {
+        if (!syncAvailable()) return;
+        boolean backup = request == SYNC_BACKUP;
+        Uri uri = intent.getData();
+        Uri syncFolder = Uri.parse(cloudSync.connection("other").optString("folder"));
+        int required = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+        try {
+            if (backup && !"com.android.externalstorage.documents".equals(uri.getAuthority())
+                    && !"com.android.providers.downloads.documents".equals(uri.getAuthority()))
+                throw new java.io.IOException("请选择设备存储中的本机目录。");
+            if (CloudSync.sameFolder(uri, backup ? syncFolder : cloudSync.backupFolder()))
+                throw new java.io.IOException("请选择两个不同的目录来保存本机备份和同步快照。");
+            if ((intent.getFlags() & required) != required) throw new java.io.IOException("选中的目录不可写。");
+            getContentResolver().takePersistableUriPermission(uri, required);
+            if (backup) cloudSync.setBackupFolder(uri);
+            else cloudSync.configure("other", new org.json.JSONObject().put("folder", uri.toString()));
+            notice("目录已保存", CloudSync.describe(uri));
+        } catch (Exception error) { notice("目录设置失败", CloudSync.message(error)); }
+    }
+
+    private void syncPanel(String provider) {
+        if (!syncAvailable()) return;
+        org.json.JSONObject config = cloudSync.connection(provider);
+        boolean dav = "dav".equals(provider), folder = "other".equals(provider);
+        boolean ready = config.has(dav ? "address" : folder ? "folder" : "refreshToken");
+        String connection = ready ? "已连接" : "请先设置连接";
+        if (ready && dav) connection += " · " + config.optString("address");
+        if (ready && folder) connection += " · " + CloudSync.describe(Uri.parse(config.optString("folder")));
         LinearLayout fields = column();
-        fields.setPadding(dp(22), 0, dp(22), dp(12));
-        EditText address = field("https://example.com/dav/", davAddress, true, 1000);
-        address.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
-        EditText user = field("WebDAV 用户名（可选）", davUser, true, 240);
-        EditText secret = secretField("WebDAV 密码（可选）", 240);
-        EditText encryption = secretField("同步加密密码", LocalAccount.MAX_PASSWORD);
-        fields.addView(text("目录需已存在。同步使用当前用户名划分空间。多设备请使用相同的用户名、目录和加密密码。",
-                14, MUTED, false));
-        addSpaced(fields, address, 8);
-        addSpaced(fields, user, 8);
-        addSpaced(fields, secret, 8);
-        addSpaced(fields, encryption, 8);
+        fields.setPadding(dp(16), 0, dp(16), dp(8));
+        fields.addView(text(connection + "\n本机备份目录：" + backupLocation(), 14, MUTED, false));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(fields);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("WebDAV 同步")
-                .setView(scroll).setNegativeButton("取消", null)
-                .setNeutralButton("测试连接", null).setPositiveButton("同步", null).create();
-        dialog.setOnShowListener(event -> {
-            dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v ->
-                    startDav(dialog, address, user, secret, encryption, false));
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v ->
-                    startDav(dialog, address, user, secret, encryption, true));
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(syncName(provider) + "同步")
+                .setView(scroll).setNegativeButton("关闭", null).create();
+        action(fields, dav ? "连接设置" : folder ? "选择同步目录" : "浏览器登录", null, () -> {
+            dialog.dismiss();
+            if (dav) davDialog(config);
+            else if (folder) folderPicker(SYNC_FOLDER);
+            else cloudLogin(provider, config);
         });
+        action(fields, "本机备份目录", null, () -> { dialog.dismiss(); backupDirectory(); });
+        if (ready) {
+            action(fields, "上传", null, () -> { dialog.dismiss(); transferSync(provider, true); });
+            action(fields, "下载", null, () -> { dialog.dismiss(); transferSync(provider, false); });
+            if (!dav && !folder) action(fields, "断开连接", null, () -> {
+                dialog.dismiss();
+                try {
+                    cloudSync.configure(provider, new org.json.JSONObject().put("clientId", config.optString("clientId")));
+                    syncPanel(provider);
+                } catch (Exception error) { notice("断开连接失败", CloudSync.message(error)); }
+            });
+        }
         dialog.show();
     }
 
-    private void startDav(AlertDialog dialog, EditText address, EditText user, EditText secret,
-                          EditText encryption, boolean sync) {
-        if (sync && encryption.length() < 12) {
-            encryption.setError("同步加密密码至少需要 12 位");
-            return;
-        }
-        final Transfers.Dav client;
-        try {
-            String space = SyncFolder.spaceFor(session.username);
-            client = new Transfers.Dav(address.getText().toString(), user.getText().toString().trim(),
-                    secret.getText().toString(), space);
-        } catch (Exception e) {
-            address.setError("请输入有效的 HTTPS 目录地址");
-            return;
-        }
-        davAddress = address.getText().toString().trim();
-        davUser = user.getText().toString().trim();
-        secret.getText().clear();
-        char[] password = takeSecret(encryption);
-        dialog.dismiss();
-        work(sync ? "同步记录" : "测试连接", () -> {
-            try {
-                Transfers.Dav.Remote remote = client.get();
-                if (!sync) return remote.data == null ? "未找到加密备份，同步时将尝试创建" : "已找到加密备份";
-                return syncDav(client, remote, password);
-            } finally { java.util.Arrays.fill(password, (char) 0); }
-        }, result -> { show("settings"); toast(result); });
+    private void notice(String title, String message) {
+        new AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("关闭", null).show();
     }
 
-    private String syncDav(Transfers.Dav client, Transfers.Dav.Remote remote, char[] password) throws Exception {
-        int count = 0;
-        for (int attempt = 0; attempt < 3; attempt++) {
-            String previous = null;
-            if (remote.data != null) {
-                List<Journal.Note> rows = Journal.parse(SyncFolder.open(password, remote.data));
-                previous = Journal.snapshot(rows);
-                count += data.merge(rows);
-            }
-            String snapshot = data.snapshot();
-            if (snapshot.equals(previous)) return "同步完成，更新 " + count + " 条记录";
-            byte[] plaintext = snapshot.getBytes(StandardCharsets.UTF_8);
-            try {
-                client.put(VaultCrypto.backup(password, plaintext), remote);
-                return "同步完成，更新 " + count + " 条记录";
-            } catch (Transfers.Dav.Conflict conflict) {
-                if (attempt == 2) throw conflict;
-            } finally { java.util.Arrays.fill(plaintext, (byte) 0); }
-            remote = client.get();
-        }
-        throw new java.io.IOException("远程备份持续更新，请稍后重试");
+    private void syncForm(String title, String detail, String confirm, Runnable submit, EditText... inputs) {
+        LinearLayout fields = column();
+        fields.setPadding(dp(22), dp(8), dp(22), dp(12));
+        fields.addView(text(detail, 14, MUTED, false));
+        for (EditText input : inputs) addSpaced(fields, input, 8);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(fields);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title).setView(scroll)
+                .setNegativeButton("取消", null).setPositiveButton(confirm, (d, w) -> submit.run()).create();
+        dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.show();
     }
+
+    private void davDialog(org.json.JSONObject config) {
+        EditText address = field("HTTPS 目录地址", config.optString("address"), true, 1000);
+        address.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        EditText user = field("WebDAV 用户名（可选）", config.optString("user"), true, 240);
+        EditText secret = secretField("WebDAV 密码（留空沿用原连接密码）", 240);
+        syncForm("WebDAV 连接设置", "下载前的本机备份目录：" + backupLocation(), "测试并保存", () -> {
+            String password = secret.getText().toString();
+            secret.getText().clear();
+            String url = address.getText().toString().trim(), name = user.getText().toString().trim();
+            work("测试连接", () -> cloudSync.configureDav(url, name, password),
+                    detail -> notice("WebDAV 连接已保存", detail),
+                    error -> notice("WebDAV 连接失败", CloudSync.message(error)));
+        }, address, user, secret);
+    }
+
+    private void cloudLogin(String provider, org.json.JSONObject config) {
+        if (cloudSync.backupFolder() == null) { backupDirectory(); return; }
+        EditText client = field("OAuth 客户端 ID", config.optString("clientId"), true, 240);
+        EditText secret = "google".equals(provider) ? secretField("OAuth 客户端密钥", 240) : null;
+        String name = syncName(provider);
+        syncForm(name + "登录", "浏览器登录后会保存授权。\n下载前的本机备份目录：" + backupLocation(), "获取登录验证码", () -> {
+            String id = client.getText().toString().trim();
+            String key = secret == null ? "" : secret.getText().toString().trim();
+            if (secret != null) secret.getText().clear();
+            final CloudDrive drive;
+            try { drive = new CloudDrive(provider, id, key); }
+            catch (Exception error) { notice(name + "登录失败", CloudSync.message(error)); return; }
+            work("获取登录验证码", drive::start, flow -> authorizeCloud(provider, id, key, drive, flow),
+                    error -> notice(name + "登录失败", CloudSync.message(error)));
+        }, secret == null ? new EditText[]{client} : new EditText[]{client, secret});
+    }
+
+    private void authorizeCloud(String provider, String id, String key, CloudDrive drive, CloudDrive.Authorization flow) {
+        String name = syncName(provider);
+        VaultAccounts.Open account = session;
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(name + "浏览器授权")
+                .setMessage("在 " + flow.website + " 输入验证码 " + flow.code + " 并确认授权。")
+                .setPositiveButton("打开登录网页", null).setNegativeButton("取消", null).create();
+        dialog.show();
+        Runnable open = () -> {
+            try { startActivity(new Intent(Intent.ACTION_VIEW, flow.website)); }
+            catch (android.content.ActivityNotFoundException error) {
+                dialog.dismiss();
+                notice(name + "登录失败", "设备没有可用的浏览器。");
+            }
+        };
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> open.run());
+        open.run();
+        Runnable poll = new Runnable() {
+            @Override public void run() {
+                if (!dialog.isShowing() || account != session || isDestroyed() || isFinishing()) return;
+                jobs.execute(() -> {
+                    try {
+                        org.json.JSONObject result = drive.poll(flow);
+                        runOnUiThread(() -> {
+                            if (!dialog.isShowing() || account != session || isDestroyed() || isFinishing()) return;
+                            if (result == null) { handler.postDelayed(this, flow.interval); return; }
+                            dialog.dismiss();
+                            try {
+                                cloudSync.configure(provider, new org.json.JSONObject().put("clientId", id)
+                                        .put("clientSecret", key).put("refreshToken", result.getString("refresh_token")));
+                                notice(name + "已登录", "云端授权已保存。");
+                            } catch (Exception error) { notice(name + "登录失败", CloudSync.message(error)); }
+                        });
+                    } catch (Exception error) {
+                        runOnUiThread(() -> {
+                            if (!dialog.isShowing() || account != session || isDestroyed() || isFinishing()) return;
+                            dialog.dismiss();
+                            notice(name + "登录失败", CloudSync.message(error));
+                        });
+                    }
+                });
+            }
+        };
+        dialog.setOnDismissListener(d -> handler.removeCallbacks(poll));
+        if (dialog.isShowing()) handler.postDelayed(poll, flow.interval);
+    }
+
+    private void transferSync(String provider, boolean upload) {
+        if (!upload && cloudSync.backupFolder() == null) { backupDirectory(); return; }
+        String action = upload ? "上传" : "下载";
+        String detail = upload ? ("other".equals(provider) ? "在同步目录创建本机加密快照。" :
+                "将本机加密快照设为云端当前备份。") :
+                "先在 " + backupLocation() + " 保存本机加密备份，再合并云端记录。备份使用本次输入的密码。";
+        backupPassword(syncName(provider) + action, detail, false, password -> {
+            if (password.length < 12 || !flush() || (writing != null && !writing.flush())) {
+                boolean tooShort = password.length < 12;
+                java.util.Arrays.fill(password, (char) 0);
+                notice(action + "失败", tooShort ? "同步加密密码至少需要 12 字符。" : "请先保存本机记录。");
+                return;
+            }
+            work(action, () -> {
+                try { return cloudSync.transfer(provider, upload, password); }
+                finally { java.util.Arrays.fill(password, (char) 0); }
+            }, result -> {
+                show("settings");
+                notice(action + "完成", result);
+            }, error -> notice(action + "失败", CloudSync.message(error)));
+        });
+    }
+
+
 
     private interface Job<T> { T run() throws Exception; }
     private interface Finished<T> { void accept(T value); }
     interface Choice { void choose(String value); }
 
     private <T> void work(String name, Job<T> job, Finished<T> done) {
+        work(name, job, done, error -> toast(name + "失败。 " + CloudSync.message(error)));
+    }
+
+    private <T> void work(String name, Job<T> job, Finished<T> done, Finished<Exception> failure) {
         ProgressDialog progress = new ProgressDialog(this);
         progress.setMessage(name + "…");
         progress.setCancelable(false);
@@ -1323,7 +1447,7 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     progress.dismiss();
-                    toast(name + "失败。 " + (e.getLocalizedMessage() == null ? "" : e.getLocalizedMessage()));
+                    failure.accept(e);
                 });
             }
         });

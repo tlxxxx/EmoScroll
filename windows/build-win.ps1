@@ -40,7 +40,7 @@ Move-Item -LiteralPath $sourceExe -Destination $exe
 
 $application = Join-Path $stage 'resources/app'
 New-Item -ItemType Directory -Path $application | Out-Null
-foreach($file in @('main.cjs','preload.cjs','vault.cjs','package.json','ui')) {
+foreach($file in @('main.cjs','preload.cjs','vault.cjs','sync.cjs','package.json','ui')) {
     Copy-Item -LiteralPath (Join-Path $project $file) -Destination $application -Recurse
 }
 Copy-Item -LiteralPath (Join-Path $root 'app/src/main/assets/markdown') -Destination $application -Recurse
