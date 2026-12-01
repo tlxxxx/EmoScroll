@@ -1,0 +1,1 @@
+{"name":"emoscroll-windows","productName":"心事卷轴","version":"1.4.1","private":true,"main":"main.cjs","scripts":{"start":"electron ."},"devDependencies":{"electron":"45.5.0"}}

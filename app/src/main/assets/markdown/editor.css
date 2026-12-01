@@ -1,0 +1,20 @@
+@font-face {font-family: AccountFont; src: url('/account-font');}
+:root {--body-font: sans-serif; --body-size: 17px; color: #1c332b; background: #fffdf8;}
+html, body {height: 100%; margin: 0;}
+body {font: var(--body-size)/1.7 var(--body-font);}
+#document {box-sizing: border-box; min-height: 100%;}
+.editing, .editing #document {height: 100%; overflow: hidden;}
+.vditor {border: none !important; border-radius: 0 !important; --toolbar-background-color:#e8e9df; --panel-background-color:#fffdf8;}
+.vditor-toolbar {flex: 0 0 auto; display: flex; align-items: center; flex-wrap: wrap; padding: 3px 5px !important;}
+.vditor-toolbar__item {flex-shrink: 0; padding: 0 3px !important;}
+.vditor-toolbar__item button {min-width: 37px; min-height: 38px;}
+.toolbar-hidden .vditor-toolbar {display: none !important;}
+.vditor-reset {font: var(--body-size)/1.7 var(--body-font) !important; overflow-wrap: break-word;}
+.vditor-ir, .vditor-ir pre.vditor-reset {background: #fffdf8 !important;}
+.vditor-ir pre.vditor-reset {padding: 12px 20px 24px !important;}
+.reading #document {max-width: 48em; margin: 0 auto; padding: 1em 1em 2em;}
+.reading pre {overflow-x: auto;}
+.reading .empty {color: #56655d;}
+input[type=checkbox]:disabled {opacity: 1;}
+mark {background: #ffe4a5; color: inherit;}
+

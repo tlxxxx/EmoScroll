@@ -1,0 +1,11 @@
+/build/
+/dist/
+.signing/
+node_modules/
+*.p12
+*.jks
+*.keystore
+*.apk
+*.exe
+.env
+.env.*
