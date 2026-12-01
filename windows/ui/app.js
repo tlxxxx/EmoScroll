@@ -432,18 +432,29 @@ function renderSettings(display){
         const result=await api('font');if(result){state.appearance=result;$('#custom-font')?.remove();applyFont();render();}
     })));
     const backups=node('section',{},node('h3',{},'备份与同步'),
-        node('p',{},'可用 Android 重建版导出的 .emov 迁移记录和写作文稿。'),
-        line(button('导出加密备份',()=>backup(false)),button('恢复备份',()=>backup(true)),button('WebDAV 同步',dav)));
+        node('p',{},'Windows 与 Android 可以互相导入 .emov 备份。同步目录需由云盘客户端在设备间传输。'),
+        line(button('导出加密备份',()=>backup(false)),button('导入备份',()=>backup(true)),button('WebDAV 同步',dav)),
+        line(button('OneDrive 同步',()=>folderSync('onedrive','OneDrive')),
+            button('Google 云盘同步',()=>folderSync('google','Google 云盘')),
+            button('其他同步目录',()=>folderSync('other','其他同步目录'))));
     display.append(node('div',{class:'settings'},node('h2',{},'设置'),vaultSettings,appearance,shortcutSettings(),backups,
-        node('section',{},node('h3',{},'关于'),node('p',{},'心事卷轴 1.4.1 · Windows x64'))));
+        node('section',{},node('h3',{},'关于'),node('p',{},'心事卷轴 1.4.2 · Windows x64'))));
 }
 function backup(importing){
-    modal(importing?'恢复备份':'导出加密备份',[label('备份密码',input('password','password'))],
+    modal(importing?'导入备份':'导出加密备份',[label(importing?'备份密码':'备份密码（12 至 128 字符）',input('password','password'))],
         importing?'选择备份文件':'选择保存位置',async p=>{
             const result=await api(importing?'importBackup':'exportBackup',p);
             if(importing&&result!==null){state=await api('data');render();toast('合并 '+result+' 条记录');}
             if(!importing&&result)toast('备份已保存');
         },importing?'使用导出该 .emov 时设置的密码。':'备份密码独立于账号密码，请妥善保存。');
+}
+function folderSync(provider,name){
+    modal(name+'同步',[label('同步加密密码（12 至 128 字符）',input('secret','password'))],
+        '选择目录并同步',async p=>{
+            const result=await api('folderSync',{provider,secret:p.secret});
+            if(result===null)return false;
+            state=await api('data');render();toast(result);
+        },'请选择云盘客户端的同步目录。各设备使用相同的应用用户名、目录和加密密码。');
 }
 function dav(){
     modal('WebDAV 同步',[label('HTTPS 目录地址',input('url','url')),label('WebDAV 用户名',input('user')),

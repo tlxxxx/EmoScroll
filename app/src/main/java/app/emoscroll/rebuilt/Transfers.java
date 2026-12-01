@@ -55,6 +55,9 @@ final class Transfers {
     }
 
     static final class Dav {
+        static final class Conflict extends IOException {
+            Conflict() { super("远程备份持续更新，请稍后重试"); }
+        }
         final URL endpoint;
         final String authorization;
 
@@ -99,7 +102,7 @@ final class Transfers {
 
         void put(byte[] bytes, Remote old) throws IOException {
             if (bytes.length > Journal.MAX_BACKUP + 64) throw new IOException("备份文件超过 32 MB");
-            if (old.data != null && (old.etag == null || !old.etag.trim().startsWith("\"")))
+            if (old.data != null && (old.etag == null || !old.etag.matches("\"[^\"\\r\\n]*\"")))
                 throw new IOException("服务器未提供强 ETag，无法安全地覆盖已有备份");
             HttpsURLConnection connection = open("PUT");
             try {
@@ -110,7 +113,7 @@ final class Transfers {
                 connection.setFixedLengthStreamingMode(bytes.length);
                 try (OutputStream out = connection.getOutputStream()) { out.write(bytes); }
                 int status = connection.getResponseCode();
-                if (status == 412) throw new IOException("远程备份已更新，请重试");
+                if (status == 412) throw new Conflict();
                 if (status < 200 || status >= 300) throw new IOException("WebDAV 上传返回 HTTP " + status);
             } finally { connection.disconnect(); }
         }

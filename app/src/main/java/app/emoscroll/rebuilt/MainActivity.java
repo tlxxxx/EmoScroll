@@ -53,6 +53,7 @@ public final class MainActivity extends Activity {
     static final int LINE = 0xffdfded2, GOLD = 0xffe4c398, RED = 0xff9d4838;
     private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT, WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
     private static final int PHOTO = 40, EXPORT = 41, IMPORT = 42, FONT = 43, WRITING_IMPORT = 44, WRITING_EXPORT = 45;
+    private static final int SYNC_FOLDER = 46;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService jobs = Executors.newSingleThreadExecutor();
     private final Runnable deferredSave = () -> flush();
@@ -340,6 +341,9 @@ public final class MainActivity extends Activity {
         action(list, "导出备份", "导出需独立密码的加密文件", this::exportBackup);
         action(list, "恢复备份", "支持加密备份和旧版 JSON、ESM 文件", this::importBackup);
         action(list, "WebDAV 同步", "通过 HTTPS 手动同步加密备份", this::davDialog);
+        action(list, "OneDrive 同步", "使用 OneDrive 文件或同步目录", () -> cloudDialog("OneDrive"));
+        action(list, "Google 云盘同步", "使用 Google 云盘文件或同步目录", () -> cloudDialog("Google 云盘"));
+        action(list, "其他同步目录", "合并本地或第三方同步目录中的加密快照", () -> cloudDialog("其他同步目录"));
         action(list, "关于", null, this::showAbout);
     }
 
@@ -1050,6 +1054,18 @@ public final class MainActivity extends Activity {
         picker(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"), IMPORT);
     }
 
+    private void cloudDialog(String provider) {
+        new AlertDialog.Builder(this).setTitle(provider)
+                .setMessage("请选择同一云盘的可写目录，或云盘工具同步到本机的目录。若文件选择器只提供单文件访问，可分别导入和导出 .emov。")
+                .setPositiveButton("选目录并同步", (dialog, which) -> {
+                    try { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), SYNC_FOLDER); }
+                    catch (android.content.ActivityNotFoundException error) { toast("设备没有可用的目录选择器"); }
+                })
+                .setNeutralButton("导入云盘备份", (dialog, which) -> importBackup())
+                .setNegativeButton("导出到云盘", (dialog, which) -> exportBackup())
+                .show();
+    }
+
     private void picker(Intent intent, int request) {
         try { startActivityForResult(intent.addCategory(Intent.CATEGORY_OPENABLE), request); }
         catch (android.content.ActivityNotFoundException e) { toast("设备没有可用的文件选择器。"); }
@@ -1061,7 +1077,21 @@ public final class MainActivity extends Activity {
         if (request == WRITING_EXPORT) pendingManuscript = null;
         if (session == null || result != RESULT_OK || intent == null || intent.getData() == null) return;
         Uri uri = intent.getData();
-        if (request == FONT) {
+        if (request == SYNC_FOLDER) {
+            VaultAccounts.Open account = session;
+            Journal journal = data;
+            backupPassword("同步加密密码", "多台设备使用相同的应用用户名、目录和同步加密密码。", false, password -> {
+                if (password.length < 12) {
+                    java.util.Arrays.fill(password, (char) 0);
+                    toast("同步加密密码至少需要 12 位");
+                    return;
+                }
+                work("同步目录", () -> {
+                    try { return SyncFolder.sync(getContentResolver(), uri, journal, SyncFolder.spaceFor(account.username), password); }
+                    finally { java.util.Arrays.fill(password, (char) 0); }
+                }, notice -> { show("settings"); toast(notice); });
+            });
+        } else if (request == FONT) {
             work("导入字体", () -> {
                 String name = documentName(uri, "自定义字体");
                 try (InputStream in = getContentResolver().openInputStream(uri)) {
@@ -1225,14 +1255,10 @@ public final class MainActivity extends Activity {
         }
         final Transfers.Dav client;
         try {
-            byte[] label = ("emoscroll-webdav-v1:" + session.username.toLowerCase(Locale.ROOT))
-                    .getBytes(StandardCharsets.UTF_8);
-            byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(label);
-            String space = android.util.Base64.encodeToString(digest,
-                    android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP | android.util.Base64.NO_PADDING);
+            String space = SyncFolder.spaceFor(session.username);
             client = new Transfers.Dav(address.getText().toString(), user.getText().toString().trim(),
                     secret.getText().toString(), space);
-        } catch (java.io.IOException | java.security.GeneralSecurityException e) {
+        } catch (Exception e) {
             address.setError("请输入有效的 HTTPS 目录地址");
             return;
         }
@@ -1251,21 +1277,26 @@ public final class MainActivity extends Activity {
     }
 
     private String syncDav(Transfers.Dav client, Transfers.Dav.Remote remote, char[] password) throws Exception {
-        String previous = null;
         int count = 0;
-        if (remote.data != null) {
-            byte[] plaintext = VaultCrypto.openBackup(password, remote.data);
-            try { previous = new String(plaintext, StandardCharsets.UTF_8); }
-            finally { java.util.Arrays.fill(plaintext, (byte) 0); }
-            count = data.merge(Journal.parse(previous));
-        }
-        String snapshot = data.snapshot();
-        if (!snapshot.equals(previous)) {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            String previous = null;
+            if (remote.data != null) {
+                List<Journal.Note> rows = Journal.parse(SyncFolder.open(password, remote.data));
+                previous = Journal.snapshot(rows);
+                count += data.merge(rows);
+            }
+            String snapshot = data.snapshot();
+            if (snapshot.equals(previous)) return "同步完成，更新 " + count + " 条记录";
             byte[] plaintext = snapshot.getBytes(StandardCharsets.UTF_8);
-            try { client.put(VaultCrypto.backup(password, plaintext), remote); }
-            finally { java.util.Arrays.fill(plaintext, (byte) 0); }
+            try {
+                client.put(VaultCrypto.backup(password, plaintext), remote);
+                return "同步完成，更新 " + count + " 条记录";
+            } catch (Transfers.Dav.Conflict conflict) {
+                if (attempt == 2) throw conflict;
+            } finally { java.util.Arrays.fill(plaintext, (byte) 0); }
+            remote = client.get();
         }
-        return "同步完成，更新 " + count + " 条记录";
+        throw new java.io.IOException("远程备份持续更新，请稍后重试");
     }
 
     private interface Job<T> { T run() throws Exception; }

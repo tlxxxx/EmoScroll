@@ -238,18 +238,26 @@ final class Journal extends SQLiteOpenHelper {
 
     synchronized String snapshot() throws JSONException {
         requireOpen();
+        List<Note> notes = new ArrayList<>();
+        try (Cursor cursor = getReadableDatabase().query("notes", FULL, null, null, null, null, "id")) {
+            while (cursor.moveToNext()) notes.add(read(cursor, true));
+        }
+        return snapshot(notes);
+    }
+
+    static String snapshot(java.util.Collection<Note> notes) throws JSONException {
+        if (notes.size() > 50000) throw new JSONException("备份记录过多");
         JSONArray items = new JSONArray();
         int estimatedBytes = 64;
         boolean hasWriting = false;
-        try (Cursor cursor = getReadableDatabase().query("notes", FULL, null, null, null, null, "id")) {
-            while (cursor.moveToNext()) {
-                Note n = read(cursor, true);
-                hasWriting |= !NOTE.equals(n.kind);
-                JSONObject row = toJson(n);
-                estimatedBytes += row.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length + 1;
-                if (estimatedBytes > MAX_BACKUP) throw new JSONException("备份文件超过 32 MB");
-                items.put(row);
-            }
+        List<Note> ordered = new ArrayList<>(notes);
+        java.util.Collections.sort(ordered, (a, b) -> a.id.compareTo(b.id));
+        for (Note n : ordered) {
+            hasWriting |= !NOTE.equals(n.kind);
+            JSONObject row = toJson(n);
+            estimatedBytes += row.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length + 1;
+            if (estimatedBytes > MAX_BACKUP) throw new JSONException("备份文件超过 32 MB");
+            items.put(row);
         }
         return new JSONObject().put("format", "emoscroll-rebuilt").put("version", hasWriting ? 2 : 1)
                 .put("notes", items).toString();
@@ -337,8 +345,7 @@ final class Journal extends SQLiteOpenHelper {
         try {
             for (Note incoming : notes) {
                 Note local = find(incoming.id);
-                if (local == null || incoming.updated > local.updated ||
-                        (incoming.updated == local.updated && compare(incoming, local) > 0)) {
+                if (local == null || compare(incoming, local) > 0) {
                     put(db, incoming);
                     count++;
                 }
@@ -348,8 +355,29 @@ final class Journal extends SQLiteOpenHelper {
         return count;
     }
 
-    private static int compare(Note a, Note b) throws JSONException {
-        int stateOrder = Integer.compare(a.state, b.state);
-        return stateOrder != 0 ? stateOrder : toJson(a).toString().compareTo(toJson(b).toString());
+    static int compare(Note a, Note b) {
+        int order = Long.compare(a.updated, b.updated);
+        if (order != 0) return order;
+        order = Integer.compare(a.state, b.state);
+        if (order != 0) return order;
+        order = Long.compare(a.created, b.created);
+        if (order != 0) return order;
+        order = a.kind.compareTo(b.kind);
+        if (order != 0) return order;
+        order = a.parent.compareTo(b.parent);
+        if (order != 0) return order;
+        order = Integer.compare(a.position, b.position);
+        if (order != 0) return order;
+        String[] left = {a.title, a.body, a.mood, a.song, encodedPhoto(a)};
+        String[] right = {b.title, b.body, b.mood, b.song, encodedPhoto(b)};
+        for (int i = 0; i < left.length; i++) {
+            order = left[i].compareTo(right[i]);
+            if (order != 0) return order;
+        }
+        return 0;
+    }
+
+    private static String encodedPhoto(Note note) {
+        return note.photo == null ? "" : Base64.encodeToString(note.photo, Base64.NO_WRAP);
     }
 }

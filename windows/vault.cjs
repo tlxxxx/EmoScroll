@@ -102,10 +102,33 @@ function note(value, version = 2) {
 }
 
 function snapshot(notes) {
+    if (notes.length > 50000) throw Error('备份记录过多');
+    const rows = notes.map(value => note(value)).sort((a, b) => a.id.localeCompare(b.id));
     const body = Buffer.from(JSON.stringify({format: 'emoscroll-rebuilt',
-        version: notes.some(n => n.kind !== 'note') ? 2 : 1, notes: [...notes].sort((a, b) => a.id.localeCompare(b.id))}));
+        version: rows.some(n => n.kind !== 'note') ? 2 : 1, notes: rows}));
     if (body.length > maxBackup) throw Error('备份文件超过 32 MiB');
     return body;
+}
+
+function compareNotes(a, b) {
+    for (const field of ['updated','state','created','kind','parent','position','title','body','mood','song','photo']) {
+        const first = a[field] ?? '';
+        const second = b[field] ?? '';
+        if (first !== second) return first > second ? 1 : -1;
+    }
+    return 0;
+}
+
+function mergeNotes(target, rows) {
+    let count = 0;
+    for (const row of rows) {
+        const previous = target.get(row.id);
+        if (!previous || compareNotes(row, previous) > 0) {
+            target.set(row.id, row);
+            count++;
+        }
+    }
+    return count;
 }
 
 function parse(body) {
@@ -251,17 +274,11 @@ class Vault {
     merge(rows) {
         const data = this.require().data;
         const notes = new Map(data.notes.map(value => [value.id, value]));
-        let count = 0;
-        for (const row of rows) {
-            if (!notes.has(row.id) || row.updated > notes.get(row.id).updated) {
-                notes.set(row.id, row);
-                count++;
-            }
-        }
+        const count = mergeNotes(notes, rows);
         if (count) this.update({...data, notes: [...notes.values()]});
         return count;
     }
 }
 
-module.exports = {Vault, sealBackup, readBackup, maxBackup, snapshot};
+module.exports = {Vault, sealBackup, readBackup, maxBackup, snapshot, mergeNotes, isBackup: bytes => bytes.subarray(0, 5).equals(magic)};
 
