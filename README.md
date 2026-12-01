@@ -4,7 +4,7 @@
 
 ## 下载
 
-[查看 1.4.2 发行版](https://github.com/tlxxxx/EmoScroll/releases/tag/v1.4.2)，选择 Windows x64 安装版、Windows x64 单文件便携版或 Android APK。
+[查看 1.4.3 发行版](https://github.com/tlxxxx/EmoScroll/releases/tag/v1.4.3)，选择 Windows x64 安装版、Windows x64 单文件便携版或 Android APK。
 
 Windows 1.4.1 可在「设置 → Markdown 快捷键」直接按下组合键来录入，也支持手动输入。每组快捷键绑定一项命令，可打开语法提示或插入 Markdown 示例。
 
@@ -12,11 +12,11 @@ Android 独立重建版，应用 ID 为 `app.emoscroll.rebuilt`。新版可覆�
 
 ## Windows x64
 
-Windows 1.4.2 使用三栏桌面布局，支持窗口缩放、Markdown 分屏、正文全屏及键盘快捷键。解压整个 Windows ZIP，运行同目录的「心事卷轴.exe」。首次启动需注册本机账号。Android 重建版记录可通过 .emov 备份迁移。
+Windows 1.4.3 使用三栏桌面布局，支持窗口缩放、Markdown 分屏、正文全屏及键盘快捷键。可直接运行安装版或单文件便携版。使用本地构建的 ZIP 时，解压后运行同目录的「心事卷轴.exe」。首次启动需注册本机账号。Android 重建版记录可通过 .emov 备份迁移。
 
 `windows/build-win.ps1` 构建带 Electron x64 运行库的 ZIP。可用 `-RuntimeZip` 指定官方 Electron x64 ZIP，脚本验证其 SHA-256 校验值。首次执行需安装 Node.js 和 npm。Windows 的原版 .esm 文件迁移请先在 Android 重建版导入，再转成 .emov。
 
-## 安卓 1.4.2
+## 安卓 1.4.3
 
 「我的 → 屏幕方向」支持手动选择横屏或跟随系统。平板宽度下，记录详情和章节目录可与正文并排显示。
 

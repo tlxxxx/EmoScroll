@@ -436,7 +436,7 @@ function renderSettings(display){
         line(button('导出加密备份',()=>backup(false)),button('导入备份',()=>backup(true)),button('本机备份目录',backupFolderPrompt)),
         line(...Object.entries(syncNames).map(([provider,name])=>button(name,()=>syncPanel(provider)))));
     display.append(node('div',{class:'settings'},node('h2',{},'设置'),vaultSettings,appearance,shortcutSettings(),backups,
-        node('section',{},node('h3',{},'关于'),node('p',{},'心事卷轴 1.4.2 · Windows x64'))));
+        node('section',{},node('h3',{},'关于'),node('p',{},'心事卷轴 1.4.3 · Windows x64'))));
 }
 function backup(importing){
     modal(importing?'导入备份':'导出加密备份',[label(importing?'备份密码':'备份密码（12 至 128 字符）',input('password','password'))],
