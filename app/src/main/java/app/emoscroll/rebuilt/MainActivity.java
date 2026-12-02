@@ -62,7 +62,8 @@ public final class MainActivity extends Activity {
     private VaultAccounts.Open session;
     private Typography typography;
     private WritingWorkspace writing;
-    private String pendingManuscript;
+    private WritingExport pendingManuscript;
+    private WritingExport.Format pendingWritingFormat;
     private boolean songExpanded;
     private LinearLayout root, main, recordColumns;
     private View recordDetails;
@@ -90,7 +91,7 @@ public final class MainActivity extends Activity {
     }
 
     private void clearLegacyTempFiles() {
-        java.io.File[] files = getCacheDir().listFiles((folder, name) -> name.startsWith("journal-import-") || name.startsWith("writing-font-"));
+        java.io.File[] files = getCacheDir().listFiles((folder, name) -> name.startsWith("journal-import-") || name.startsWith("writing-font-") || name.startsWith("writing-export-"));
         if (files != null) for (java.io.File file : files) file.delete();
     }
 
@@ -105,6 +106,7 @@ public final class MainActivity extends Activity {
         detachDocument();
         if (writing != null) writing.close();
         pendingManuscript = null;
+        pendingWritingFormat = null;
         VaultAccounts.Open closing = session;
         if (closing != null) jobs.execute(closing::close);
         jobs.shutdown();
@@ -423,6 +425,7 @@ public final class MainActivity extends Activity {
         writing = null;
         typography = null;
         pendingManuscript = null;
+        pendingWritingFormat = null;
         query = moodFilter = track = "";
         cloudSync = null;
         contentFilter = 0;
@@ -1024,15 +1027,21 @@ public final class MainActivity extends Activity {
         picker(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"), WRITING_IMPORT);
     }
 
-    void exportManuscript(String title, String manuscript) {
-        if (manuscript.length() > Journal.MAX_BACKUP / 4) { toast("文稿太大，请分章节导出。"); return; }
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("导出 Markdown？")
-                .setMessage("导出的是独立文本文件，可在其他应用中读取。")
-                .setNegativeButton("取消", null).setPositiveButton("选择位置", (d, w) -> {
-                    String file = title.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+    void exportManuscript(String title, List<Journal.Note> chapters, boolean whole) {
+        if (chapters.isEmpty()) { toast("请先为作品添加至少一章"); return; }
+        WritingExport manuscript = new WritingExport(title, chapters, whole);
+        WritingExport.Format[] formats = WritingExport.Format.values();
+        String[] labels = new String[formats.length];
+        for (int i = 0; i < labels.length; i++) labels[i] = formats[i].label;
+        int[] selected = {(whole ? WritingExport.Format.EPUB : WritingExport.Format.MARKDOWN).ordinal()};
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(whole ? "导出整部作品" : "导出本章")
+                .setSingleChoiceItems(labels, selected[0], (d, which) -> selected[0] = which)
+                .setNegativeButton("取消", null).setPositiveButton("选择保存位置", (d, which) -> {
+                    WritingExport.Format format = formats[selected[0]];
                     pendingManuscript = manuscript;
-                    Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/markdown");
-                    intent.putExtra(Intent.EXTRA_TITLE, (file.isEmpty() ? "文稿" : file) + ".md");
+                    pendingWritingFormat = format;
+                    Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).setType(format.mime);
+                    intent.putExtra(Intent.EXTRA_TITLE, manuscript.fileName(format));
                     picker(intent, WRITING_EXPORT);
                 }).create();
         dialog.show();
@@ -1064,8 +1073,12 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent intent) {
         super.onActivityResult(request, result, intent);
-        String manuscript = request == WRITING_EXPORT ? pendingManuscript : null;
-        if (request == WRITING_EXPORT) pendingManuscript = null;
+        WritingExport manuscript = request == WRITING_EXPORT ? pendingManuscript : null;
+        WritingExport.Format format = request == WRITING_EXPORT ? pendingWritingFormat : null;
+        if (request == WRITING_EXPORT) {
+            pendingManuscript = null;
+            pendingWritingFormat = null;
+        }
         if (session == null || result != RESULT_OK || intent == null || intent.getData() == null) return;
         Uri uri = intent.getData();
         if (request == SYNC_FOLDER || request == SYNC_BACKUP) {
@@ -1093,13 +1106,17 @@ public final class MainActivity extends Activity {
                 if (name.length() > Journal.MAX_TITLE) name = name.substring(0, Journal.MAX_TITLE);
                 return new String[]{name, content};
             }, loaded -> writing.addChapter(loaded[0], loaded[1]));
-        } else if (request == WRITING_EXPORT && manuscript != null) {
+        } else if (request == WRITING_EXPORT && manuscript != null && format != null) {
             work("导出文稿", () -> {
                 try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
                     if (out == null) throw new java.io.IOException("无法创建文稿文件");
-                    out.write(manuscript.getBytes(StandardCharsets.UTF_8));
+                    manuscript.write(getApplicationContext(), format, out);
+                } catch (Exception problem) {
+                    try { android.provider.DocumentsContract.deleteDocument(getContentResolver(), uri); }
+                    catch (Exception cleanup) { problem.addSuppressed(cleanup); }
+                    throw problem;
                 }
-                return "Markdown 已导出";
+                return "文稿已导出";
             }, this::toast);
         } else if (request == PHOTO && active != null) {
             Journal.Note note = active;

@@ -404,7 +404,7 @@ final class WritingWorkspace {
                             });
                             break;
                         case 1: startImport(); break;
-                        case 2: host.exportManuscript(book.title, bookMarkdown()); break;
+                        case 2: host.exportManuscript(book.title, store.chapters(book.id), true); break;
                         default: deleteBook();
                     }
                 }).setNegativeButton("取消", null).create());
@@ -424,7 +424,7 @@ final class WritingWorkspace {
                             break;
                         case 1: move(-1); break;
                         case 2: move(1); break;
-                        case 3: host.exportManuscript(chapter.title, "# " + chapter.title + "\n\n" + chapter.body + "\n"); break;
+                        case 3: host.exportManuscript(chapter.title, java.util.Collections.singletonList(chapter), false); break;
                         default: deleteChapter();
                     }
                 }).setNegativeButton("取消", null).create());
@@ -490,13 +490,6 @@ final class WritingWorkspace {
 
     private void startImport() {
         if (flush()) host.importManuscript();
-    }
-
-    private String bookMarkdown() {
-        StringBuilder message = new StringBuilder("# ").append(book.title).append("\n\n");
-        for (Journal.Note row : store.chapters(book.id)) message.append("## ").append(row.title)
-                .append("\n\n").append(row.body).append("\n\n");
-        return message.toString();
     }
 
     private boolean save(Journal.Note row) {

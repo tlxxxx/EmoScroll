@@ -28,7 +28,7 @@ final class MarkdownText {
     private static final Parser PARSER = Parser.builder().extensions(EXTENSIONS)
             .includeSourceSpans(IncludeSourceSpans.BLOCKS).build();
     private static final HtmlRenderer HTML = HtmlRenderer.builder().extensions(EXTENSIONS)
-            .escapeHtml(true).softbreak("<br>\n").nodeRendererFactory(OfflineMedia::new).build();
+            .escapeHtml(true).softbreak("<br />\n").nodeRendererFactory(OfflineMedia::new).build();
     private static final TextContentRenderer LABELS = TextContentRenderer.builder().build();
     private static final int MAX_DEPTH = 60;
 
@@ -40,7 +40,21 @@ final class MarkdownText {
         return HTML.render(document);
     }
 
-    private static boolean tooDeep(Node document) {
+    static Node parse(String markdown) { return PARSER.parse(markdown); }
+
+    static String exportHtml(String markdown) {
+        Node document = parse(markdown);
+        if (tooDeep(document)) return "<pre>" + android.text.TextUtils.htmlEncode(markdown) + "</pre>";
+        document.accept(new org.commonmark.node.AbstractVisitor() {
+            @Override public void visit(Heading heading) {
+                heading.setLevel(Math.min(6, heading.getLevel() + 1));
+                visitChildren(heading);
+            }
+        });
+        return HTML.render(document);
+    }
+
+    static boolean tooDeep(Node document) {
         int depth = 0;
         for (Node node = document; node != null;) {
             if (depth > MAX_DEPTH) return true;

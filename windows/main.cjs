@@ -1,10 +1,12 @@
 const {app, BrowserWindow, dialog, globalShortcut, ipcMain, protocol, net, safeStorage, nativeImage} = require('electron');
 const path = require('node:path');
+const {randomUUID} = require('node:crypto');
 const fs = require('node:fs');
 const {pathToFileURL} = require('node:url');
 
 const {Vault, sealBackup, readBackup, maxBackup} = require('./vault.cjs');
 const {createSync} = require('./sync.cjs');
+const {collectWriting, formats, pdfHtml, labelPdfChapters, writingBytes} = require('./writing-export.cjs');
 const {commands, normalize} = require('./ui/shortcuts.js');
 
 protocol.registerSchemesAsPrivileged([{scheme:'emoscroll', privileges:{
@@ -15,12 +17,19 @@ app.setAppUserModelId('app.emoscroll.windows');
 let win, vault;
 const origin = 'emoscroll://desktop';
 const ui = path.join(__dirname, 'ui');
+const printPages = new Map();
 const markdown = app.isPackaged || fs.existsSync(path.join(__dirname, 'markdown'))
     ? path.join(__dirname, 'markdown') : path.join(__dirname, '../app/src/main/assets/markdown');
 function asset(request) {
     const url = new URL(request.url);
     if (url.host !== 'desktop' || request.method !== 'GET') return new Response(null, {status:404});
     const urlPath = decodeURIComponent(url.pathname);
+    if (urlPath.startsWith('/_print/')) {
+        const page = printPages.get(urlPath);
+        return page === undefined ? new Response(null,{status:404}) : new Response(page,{
+            headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'}
+        });
+    }
     const isVendor = urlPath.startsWith('/markdown/');
     const root = isVendor ? markdown : ui;
     const local = path.resolve(root, '.' + (isVendor ? urlPath.slice(9) : urlPath));
@@ -61,6 +70,40 @@ async function save(suggested, filters) {
 }
 function filename(value) {
     return String(value || '文稿').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0,100);
+}
+async function printWriting(book) {
+    const route = '/_print/'+randomUUID();
+    const print = new BrowserWindow({show:false,webPreferences:{
+        sandbox:true,contextIsolation:true,nodeIntegration:false,javascript:false
+    }});
+    print.setContentProtection(true);
+    try {
+        printPages.set(route,pdfHtml(book));
+        await print.loadURL(origin+route);
+        const pdf = await print.webContents.printToPDF({preferCSSPageSize:true,generateTaggedPDF:true,generateDocumentOutline:true});
+        return await labelPdfChapters(pdf,book.chapters);
+    } finally {
+        printPages.delete(route);
+        if (!print.isDestroyed()) print.destroy();
+    }
+}
+async function exportWriting({id,format}) {
+    if (!Object.hasOwn(formats,format)) throw Error('不支持的文稿格式');
+    const book = collectWriting(vault.require().data.notes,id);
+    const suffix = '.'+format;
+    const file = await save(filename(book.title)+suffix,[{name:formats[format],extensions:[format]}]);
+    if (!file) return false;
+    if (!file.toLowerCase().endsWith(suffix)) throw Error('请使用 '+suffix+' 扩展名');
+    const content = format==='pdf' ? await printWriting(book) : writingBytes(book,format);
+    const temporary = path.join(path.dirname(file),'.emoscroll-export-'+randomUUID()+'.tmp');
+    try {
+        fs.writeFileSync(temporary,content,{flag:'wx'});
+        fs.renameSync(temporary,file);
+    } catch (error) {
+        if (['EACCES','EPERM','EBUSY'].includes(error.code)) throw Error('无法写入文稿，请关闭打开该文件的程序或更换保存位置');
+        throw error;
+    } finally { fs.rmSync(temporary,{force:true}); }
+    return true;
 }
 const sync = createSync({vault:()=>vault, window:()=>win, dialog, shell:require('electron').shell});
 const actions = {
@@ -131,12 +174,7 @@ const actions = {
         if (body.length > 180000) throw Error('文稿超过单章长度上限');
         return {title:path.parse(file).name.slice(0,120),body};
     },
-    exportText: async p => {
-        vault.require();
-        const file = await save(filename(p.title)+'.md',[{name:'Markdown',extensions:['md']}]);
-        if (file) fs.writeFileSync(file,p.body,'utf8');
-        return !!file;
-    },
+    exportWriting,
     exportBackup: async p => {
         const data = vault.require().data;
         if (typeof p.password!=='string'||p.password.length<12||p.password.length>128)

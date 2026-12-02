@@ -4,7 +4,7 @@
 
 ## 下载
 
-[查看 1.4.3 发行版](https://github.com/tlxxxx/EmoScroll/releases/tag/v1.4.3)，选择 Windows x64 安装版、Windows x64 单文件便携版或 Android APK。
+[查看最新发行包](https://github.com/tlxxxx/EmoScroll/releases/latest)，选择 Windows x64 安装版、Windows x64 单文件便携版或 Android APK。
 
 Windows 1.4.1 可在「设置 → Markdown 快捷键」直接按下组合键来录入，也支持手动输入。每组快捷键绑定一项命令，可打开语法提示或插入 Markdown 示例。
 
@@ -12,11 +12,11 @@ Android 独立重建版，应用 ID 为 `app.emoscroll.rebuilt`。新版可覆�
 
 ## Windows x64
 
-Windows 1.4.3 使用三栏桌面布局，支持窗口缩放、Markdown 分屏、正文全屏及键盘快捷键。可直接运行安装版或单文件便携版。使用本地构建的 ZIP 时，解压后运行同目录的「心事卷轴.exe」。首次启动需注册本机账号。Android 重建版记录可通过 .emov 备份迁移。
+Windows 1.4.4 使用三栏桌面布局，支持窗口缩放、Markdown 分屏、正文全屏及键盘快捷键。可直接运行安装版或单文件便携版。使用本地构建的 ZIP 时，解压后运行同目录的「心事卷轴.exe」。首次启动需注册本机账号。Android 重建版记录可通过 .emov 备份迁移。
 
 `windows/build-win.ps1` 构建带 Electron x64 运行库的 ZIP。可用 `-RuntimeZip` 指定官方 Electron x64 ZIP，脚本验证其 SHA-256 校验值。首次执行需安装 Node.js 和 npm。Windows 的原版 .esm 文件迁移请先在 Android 重建版导入，再转成 .emov。
 
-## 安卓 1.4.3
+## 安卓 1.4.4
 
 「我的 → 屏幕方向」支持手动选择横屏或跟随系统。平板宽度下，记录详情和章节目录可与正文并排显示。
 
@@ -35,7 +35,9 @@ Windows 1.4.3 使用三栏桌面布局，支持窗口缩放、Markdown 分屏、
 - 日记正文和写作章节共用 Markdown 界面。点正文上方的模式按钮可切换「即时渲染」「源码编辑」和「Markdown 预览」。即时渲染模式在编辑区内显示排版，并提供标题、强调、任务列表、表格、代码、链接和撤销等工具。
 - 点「语法提示」可查阅 Markdown 写法，也可把示例插入正文。支持表格、任务列表、脚注、目录、高亮与数学公式。Mermaid 图表需要较新的系统 WebView。编辑资源随 APK 安装，外部链接和图片地址不会在预览中自动访问。
 - 正文可以独立上下滑动。正文键盘弹出时，标题、目录和其他工具会收起。也可以手动隐藏工具或开启「正文全屏」。退出全屏后恢复工具和记录详情。
-- 可导入 UTF-8 的 `.md` 或 `.txt` 为一个章节，并将当前章节或整部作品导出为 Markdown 文件。单章最多 180000 个 UTF-16 字符单元，导出的 Markdown 是单独的普通文本文件。
+- 可导入 UTF-8 的 `.md` 或 `.txt` 为一个章节。单章最多 180000 个 UTF-16 字符单元。
+- 从「作品选项 → 导出整部作品」或「导出本章」选择 TXT、Markdown、EPUB、PDF 或 Word（.docx）。整本导出按作品目录顺序排列章节。
+- EPUB 含可跳转的章节目录，适合导入本地电子书阅读器。PDF 含章节书签，Word 使用一级章节标题。TXT 使用常见的「第 N 章」标题，Markdown 使用二级章节标题，自动分章取决于阅读器规则。
 - 「我的 → 字体与排版」可在系统字体、衬线、等宽与导入字体间切换，也可调整正文和写作字号。可导入 TTF、OTF 或 TTC 文件，最大 24 MiB。字体和排版偏好按账号加密保存在当前设备。
 
 ## 记录和备份
@@ -64,7 +66,7 @@ Windows 1.4.3 使用三栏桌面布局，支持窗口缩放、Markdown 分屏、
 ./build.ps1 -Jdk 'D:\path\to\jdk' -BuildTools 'D:\path\to\build-tools\34.0.0' -AndroidJar 'D:\path\to\platforms\android-34\android.jar' -D8Jar 'D:\path\to\r8.jar'
 ```
 
-Markdown 的即时渲染方式参考 [侠客日记](https://github.com/Yu-Core/SwashbucklerDiary)。应用内置 [Vditor](https://github.com/Vanessa219/vditor) 3.11.2，前端资源和许可证位于 `app/src/main/assets/markdown/`。备用渲染器使用 [CommonMark Java](https://github.com/commonmark/commonmark-java) 0.21.0 和表格、删除线扩展，构建依赖与许可证位于 `lib/`。
+Markdown 的即时渲染方式参考 [侠客日记](https://github.com/Yu-Core/SwashbucklerDiary)。应用内置 [Vditor](https://github.com/Vanessa219/vditor) 3.11.2，前端资源和许可证位于 `app/src/main/assets/markdown/`。备用渲染器使用 [CommonMark Java](https://github.com/commonmark/commonmark-java) 0.21.0 和表格、删除线扩展，构建依赖与许可证位于 `lib/`。Android PDF 的章节书签由 PdfBox-Android 生成。
 
 可通过 [Android SDK 工具](https://developer.android.com/tools) 获取 SDK。D8 在 [Google Maven R8 9.6.0-alpha15](https://dl.google.com/dl/android/maven2/com/android/tools/r8/9.6.0-alpha15/r8-9.6.0-alpha15.jar) 中。APK 默认生成到 `dist/EmoScroll-Rebuilt.apk`，也可用 `-Output` 指定版本文件名。首次构建会在 `.signing/local.p12` 创建本地开发签名密钥，同一安装的后续更新需继续使用相同密钥。
 

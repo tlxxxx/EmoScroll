@@ -199,7 +199,16 @@ async function importChapter(){
     const [saved]=await update([{...blank('chapter',book,(sections().at(-1)?.position||0)+1),...result}]);
     selectLocal(saved);
 }
-function toMarkdown(chapter){return '## '+title(chapter)+'\n\n'+chapter.body;}
+function writingExport(id,whole){
+    const options=[['txt','TXT 纯文本'],['md','Markdown 文本'],['epub','EPUB 电子书'],['pdf','PDF 文档'],['docx','Word 文档']];
+    const format=node('select',{name:'format'},options.map(([value,caption])=>node('option',{value},caption)));
+    format.value=whole?'epub':'md';
+    modal(whole?'导出整部作品':'导出本章',[label('文件格式',format)],'选择保存位置',async p=>{
+        await flush();
+        if(await api('exportWriting',{id,format:p.format}))toast('文稿已导出');
+        else return false;
+    },whole?'EPUB 包含可跳转的章节目录。':'');
+}
 async function bookOptions(){
     await flush();
     const original=get(book);
@@ -208,7 +217,7 @@ async function bookOptions(){
         button('重命名作品',()=>modal('重命名作品',[label('作品标题',input('title','text',original.title))],'保存',async p=>{
             if(!p.title.trim())throw Error('请输入标题');await update([{...original,title:p.title.trim()}]);render();
         })),
-        button('导出整部作品',()=>api('exportText',{title:original.title,body:'# '+title(original)+'\n\n'+sections().map(toMarkdown).join('\n\n')})),
+        button('导出整部作品',()=>writingExport(original.id,true)),
         button('删除作品',()=>confirm('删除作品与所有章节？',async()=>{
             await update([original,...sections()].map(tombstone));book=null;selectLocal(null);
         }),'danger'),button('取消',()=>d.close(),'ghost')));
@@ -230,7 +239,7 @@ function renderDocument(display){
     head.append(name);
     const meta=node('small',{},draft.kind==='chapter'?'第 '+draft.position+' 章':(draft.created?new Date(draft.created).toLocaleString('zh-CN'):'今天'));
     const options=draft.kind==='chapter'?line(button('上移',()=>move(-1)),button('下移',()=>move(1)),
-        button('导出本章',async()=>{await flush();await api('exportText',{title:title(draft),body:toMarkdown(draft)});}),
+        button('导出本章',()=>writingExport(draft.id,false)),
         button('删除章节',()=>confirm('删除这一章？',async()=>{await flush();await update([tombstone(draft)]);selectLocal(sections()[0]||null,'preview');}),'danger')):
         draft.state===1 ? line(button('恢复',async()=>{await update([{...draft,state:0}]);selectLocal(null);}),
             button('彻底删除',()=>confirm('永久删除这条记录？',async()=>{await update([tombstone(draft)]);selectLocal(null);}), 'danger')):
@@ -436,7 +445,7 @@ function renderSettings(display){
         line(button('导出加密备份',()=>backup(false)),button('导入备份',()=>backup(true)),button('本机备份目录',backupFolderPrompt)),
         line(...Object.entries(syncNames).map(([provider,name])=>button(name,()=>syncPanel(provider)))));
     display.append(node('div',{class:'settings'},node('h2',{},'设置'),vaultSettings,appearance,shortcutSettings(),backups,
-        node('section',{},node('h3',{},'关于'),node('p',{},'心事卷轴 1.4.3 · Windows x64'))));
+        node('section',{},node('h3',{},'关于'),node('p',{},'心事卷轴 1.4.4 · Windows x64'))));
 }
 function backup(importing){
     modal(importing?'导入备份':'导出加密备份',[label(importing?'备份密码':'备份密码（12 至 128 字符）',input('password','password'))],

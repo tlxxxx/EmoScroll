@@ -10,11 +10,15 @@ $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 
 $checksumFile = Join-Path $project 'node_modules/electron/checksums.json'
-if (!(Test-Path -LiteralPath $checksumFile)) {
+$modules = Join-Path $project 'node_modules'
+$markdownIt = Join-Path $modules 'markdown-it/dist/browser/markdown-it.umd.min.js'
+$fflate = Join-Path $modules 'fflate/umd/index.js'
+$pdfLib = Join-Path $modules 'pdf-lib/dist/pdf-lib.min.js'
+if (@($checksumFile,$markdownIt,$fflate,$pdfLib).Where({ !(Test-Path -LiteralPath $_) }).Count) {
     Push-Location $project
     try {
         npm.cmd ci --ignore-scripts --no-audit --no-fund
-        if ($LASTEXITCODE) { throw 'Electron checksum dependency installation failed' }
+        if ($LASTEXITCODE) { throw 'Windows build dependency installation failed' }
     } finally { Pop-Location }
 }
 $checksums = Get-Content $checksumFile -Raw | ConvertFrom-Json
@@ -40,10 +44,20 @@ Move-Item -LiteralPath $sourceExe -Destination $exe
 
 $application = Join-Path $stage 'resources/app'
 New-Item -ItemType Directory -Path $application | Out-Null
-foreach($file in @('main.cjs','preload.cjs','vault.cjs','sync.cjs','package.json','ui')) {
+foreach($file in @('main.cjs','preload.cjs','vault.cjs','sync.cjs','writing-export.cjs','package.json','ui')) {
     Copy-Item -LiteralPath (Join-Path $project $file) -Destination $application -Recurse
 }
-Copy-Item -LiteralPath (Join-Path $root 'app/src/main/assets/markdown') -Destination $application -Recurse
+foreach ($assets in @('markdown','writing')) {
+    Copy-Item -LiteralPath (Join-Path $root ('app/src/main/assets/' + $assets)) -Destination $application -Recurse
+}
+$vendor = Join-Path $application 'writing-vendor'
+New-Item -ItemType Directory -Path $vendor | Out-Null
+Copy-Item -LiteralPath $markdownIt -Destination (Join-Path $vendor 'markdown-it.cjs')
+Copy-Item -LiteralPath $fflate -Destination (Join-Path $vendor 'fflate.cjs')
+Copy-Item -LiteralPath $pdfLib -Destination (Join-Path $vendor 'pdf-lib.cjs')
+Copy-Item -LiteralPath (Join-Path $modules 'markdown-it/LICENSE') -Destination (Join-Path $vendor 'markdown-it-LICENSE.txt')
+Copy-Item -LiteralPath (Join-Path $modules 'fflate/LICENSE') -Destination (Join-Path $vendor 'fflate-LICENSE.txt')
+Copy-Item -LiteralPath (Join-Path $modules 'pdf-lib/LICENSE.md') -Destination (Join-Path $vendor 'pdf-lib-LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $project '使用说明.txt') -Destination $stage
 $archiveFile = Join-Path $OutputDirectory "心事卷轴_Windows_x64_$($package.version).zip"
 $pendingArchive = $archiveFile + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
